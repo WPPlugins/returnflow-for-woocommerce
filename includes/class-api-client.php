@@ -81,20 +81,30 @@ class ReturnFlow_WC_Api_Client {
 
 		if ( is_wp_error( $response ) ) {
 			return array(
-				'success' => false,
-				'error'   => $response->get_error_message(),
+				'success'     => false,
+				'error'       => $response->get_error_message(),
+				'http_status' => 0,
 			);
 		}
 
-		$body = wp_remote_retrieve_body( $response );
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		$body   = wp_remote_retrieve_body( $response );
 		$data = json_decode( $body, true );
 
 		if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $data ) ) {
 			return array(
-				'success' => false,
+				'success'     => false,
 				/* translators: %d: HTTP status code */
-				'error'   => sprintf( __( 'Invalid API response (HTTP %d)', 'returnflow-for-woocommerce' ), wp_remote_retrieve_response_code( $response ) ),
+				'error'       => sprintf( __( 'Invalid API response (HTTP %d)', 'returnflow-for-woocommerce' ), $status ),
+				'http_status' => $status,
 			);
+		}
+
+		// The HTTP status and the Retry-After header help callers to decide whether to retry.
+		$data['http_status'] = $status;
+		$retry_after         = wp_remote_retrieve_header( $response, 'retry-after' );
+		if ( '' !== (string) $retry_after ) {
+			$data['retry_after'] = (int) $retry_after;
 		}
 
 		return $data;

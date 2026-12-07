@@ -20,9 +20,14 @@ class ReturnFlow_WC_Settings {
 	const REQUIRED_SCOPES = array( 'orders:write' );
 
 	/**
+	 * Extra scopes voor tweedekans (alleen nodig als die aan staat).
+	 */
+	const SECOND_CHANCE_SCOPES = array( 'offers:read', 'sales:write', 'sales:read' );
+
+	/**
 	 * Events waarvoor de plugin een ordernotitie schrijft.
 	 */
-	const WEBHOOK_EVENTS = array( 'return_request.created', 'return_request.status_changed' );
+	const WEBHOOK_EVENTS = array( 'return_request.created', 'return_request.status_changed', 'sales_order.shipped', 'sales_order.cancelled' );
 
 	/**
 	 * Registers the hooks.
@@ -33,6 +38,7 @@ class ReturnFlow_WC_Settings {
 		add_action( 'admin_post_returnflow_setup_webhook', array( $this, 'handle_setup_webhook' ) );
 		add_action( 'admin_post_returnflow_test_webhook', array( $this, 'handle_test_webhook' ) );
 		add_action( 'admin_post_returnflow_test_connection', array( $this, 'handle_test_connection' ) );
+		add_action( 'admin_post_returnflow_sc_sync_now', array( $this, 'handle_sync_now' ) );
 	}
 
 	/**
@@ -198,7 +204,60 @@ class ReturnFlow_WC_Settings {
 			$notices[] = array( 'info', sprintf( __( 'The key has all the scopes the plugin needs (%s).', 'returnflow-for-woocommerce' ), implode( ', ', self::REQUIRED_SCOPES ) ) );
 		}
 
+		$sc_missing = array_values( array_diff( self::SECOND_CHANCE_SCOPES, $scopes ) );
+		if ( empty( $sc_missing ) ) {
+			/* translators: %s: list of API scopes */
+			$notices[] = array( 'info', sprintf( __( 'The key also has the scopes second chance needs (%s).', 'returnflow-for-woocommerce' ), implode( ', ', self::SECOND_CHANCE_SCOPES ) ) );
+		} elseif ( ReturnFlow_WC_Second_Chance::enabled() ) {
+			/* translators: %s: list of missing API scopes */
+			$notices[] = array( 'warning', sprintf( __( 'Second chance is on, but this key is missing the scope(s) %s. Without them second-chance products and orders do not work. Create a new key with these scopes under Settings, API.', 'returnflow-for-woocommerce' ), implode( ', ', $sc_missing ) ) );
+		} else {
+			/* translators: 1: list of scopes second chance needs, 2: list of missing scopes */
+			$notices[] = array( 'info', sprintf( __( 'Second chance is off. If you turn it on, the key needs the scopes %1$s. Missing now: %2$s.', 'returnflow-for-woocommerce' ), implode( ', ', self::SECOND_CHANCE_SCOPES ), implode( ', ', $sc_missing ) ) );
+		}
+
 		$this->finish_with( $notices );
+	}
+
+	/**
+	 * Runs the second-chance sync right now (Sync now button).
+	 */
+	public function handle_sync_now() {
+		$this->authorize( 'returnflow_sc_sync_now' );
+
+		if ( ! ReturnFlow_WC_Second_Chance::enabled() ) {
+			$this->finish( 'error', __( 'Turn on second chance and save the settings first.', 'returnflow-for-woocommerce' ) );
+		}
+
+		$result = ReturnFlow_WC_Second_Chance_Sync::run();
+		if ( empty( $result['ok'] ) ) {
+			/* translators: %s: error message */
+			$this->finish( 'error', sprintf( __( 'Sync failed: %s', 'returnflow-for-woocommerce' ), (string) $result['message'] ) );
+		}
+		if ( ! empty( $result['partial'] ) ) {
+			$this->finish( 'info', (string) $result['message'] );
+		}
+		/* translators: 1: number of products created, 2: number updated, 3: number failed */
+		$this->finish( 'success', sprintf( __( 'Sync finished: %1$d created, %2$d updated, %3$d failed.', 'returnflow-for-woocommerce' ), (int) $result['created'], (int) $result['updated'], (int) $result['failed'] ) );
+	}
+
+	/**
+	 * Last sync time and result.
+	 */
+	private function render_second_chance_status() {
+		$last = get_option( 'returnflow_sc_last_sync', array() );
+		echo '<p><strong>' . esc_html__( 'Last sync:', 'returnflow-for-woocommerce' ) . '</strong> ';
+		if ( ! is_array( $last ) || empty( $last['at'] ) ) {
+			echo esc_html__( 'not run yet.', 'returnflow-for-woocommerce' ) . '</p>';
+			return;
+		}
+		echo esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $last['at'] ) ) . '. ';
+		echo esc_html( isset( $last['message'] ) ? (string) $last['message'] : '' );
+		if ( ! empty( $last['ok'] ) ) {
+			/* translators: 1: number of products created, 2: number updated, 3: number failed */
+			echo ' ' . esc_html( sprintf( __( '%1$d created, %2$d updated, %3$d failed.', 'returnflow-for-woocommerce' ), (int) $last['created'], (int) $last['updated'], (int) $last['failed'] ) );
+		}
+		echo '</p>';
 	}
 
 	/**
@@ -270,6 +329,22 @@ class ReturnFlow_WC_Settings {
 		register_setting( 'returnflow_settings', 'returnflow_api_url', array( 'sanitize_callback' => array( $this, 'sanitize_api_url' ) ) );
 		register_setting( 'returnflow_settings', 'returnflow_portal_url', array( 'sanitize_callback' => array( $this, 'sanitize_portal_url' ) ) );
 		register_setting( 'returnflow_settings', 'returnflow_portal_slug', array( 'sanitize_callback' => 'sanitize_title' ) );
+		register_setting(
+			'returnflow_settings',
+			'returnflow_sc_enabled',
+			array(
+				'sanitize_callback' => array( $this, 'sanitize_checkbox' ),
+				'default'           => '0',
+			)
+		);
+		register_setting(
+			'returnflow_settings',
+			'returnflow_sc_publish',
+			array(
+				'sanitize_callback' => array( $this, 'sanitize_checkbox' ),
+				'default'           => '0',
+			)
+		);
 		register_setting(
 			'returnflow_settings',
 			'returnflow_enable_portal',
@@ -406,13 +481,58 @@ class ReturnFlow_WC_Settings {
 					</tr>
 				</table>
 
+				<h2><?php esc_html_e( 'Second chance', 'returnflow-for-woocommerce' ); ?></h2>
+				<p>
+					<?php
+					echo wp_kses_post(
+						sprintf(
+							/* translators: 1: offers:read scope, 2: sales:write scope, 3: sales:read scope */
+							__( 'Sell graded returns from the ReturnFlow warehouse in your own shop. The API key needs the scopes %1$s, %2$s and %3$s. The plugin creates products named "... (second chance)" and sends paid orders for them to ReturnFlow, which ships them.', 'returnflow-for-woocommerce' ),
+							'<code>offers:read</code>',
+							'<code>sales:write</code>',
+							'<code>sales:read</code>'
+						)
+					);
+					?>
+				</p>
+				<table class="form-table" role="presentation">
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Enable second chance', 'returnflow-for-woocommerce' ); ?></th>
+						<td>
+							<label for="returnflow_sc_enabled">
+								<input type="checkbox" id="returnflow_sc_enabled" name="returnflow_sc_enabled" value="1" <?php checked( get_option( 'returnflow_sc_enabled', '0' ), '1' ); ?> />
+								<?php esc_html_e( 'Sync second-chance products every 15 minutes', 'returnflow-for-woocommerce' ); ?>
+							</label>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'New products', 'returnflow-for-woocommerce' ); ?></th>
+						<td>
+							<label for="returnflow_sc_publish">
+								<input type="checkbox" id="returnflow_sc_publish" name="returnflow_sc_publish" value="1" <?php checked( get_option( 'returnflow_sc_publish', '0' ), '1' ); ?> />
+								<?php esc_html_e( 'Publish new second-chance products immediately', 'returnflow-for-woocommerce' ); ?>
+							</label>
+							<p class="description"><?php esc_html_e( 'Off: new products are created as a draft so you can check them first.', 'returnflow-for-woocommerce' ); ?></p>
+						</td>
+					</tr>
+				</table>
+
 				<?php submit_button( __( 'Save settings', 'returnflow-for-woocommerce' ) ); ?>
 			</form>
 
 			<hr />
 			<h2><?php esc_html_e( 'Testing the connection', 'returnflow-for-woocommerce' ); ?></h2>
-			<p><?php esc_html_e( 'Checks your API key and shows which scopes are missing. Save your settings first.', 'returnflow-for-woocommerce' ); ?></p>
+			<p><?php esc_html_e( 'Checks your API key and shows which scopes are missing, including the scopes for second chance. Save your settings first.', 'returnflow-for-woocommerce' ); ?></p>
 			<a href="<?php echo esc_url( $test_url ); ?>" class="button"><?php esc_html_e( 'Test connection', 'returnflow-for-woocommerce' ); ?></a>
+
+			<hr />
+			<h2><?php esc_html_e( 'Second chance sync', 'returnflow-for-woocommerce' ); ?></h2>
+			<?php $this->render_second_chance_status(); ?>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<input type="hidden" name="action" value="returnflow_sc_sync_now" />
+				<?php wp_nonce_field( 'returnflow_sc_sync_now' ); ?>
+				<button type="submit" class="button"><?php esc_html_e( 'Sync now', 'returnflow-for-woocommerce' ); ?></button>
+			</form>
 
 			<hr />
 			<h2><?php esc_html_e( 'Set up webhook', 'returnflow-for-woocommerce' ); ?></h2>
@@ -458,7 +578,7 @@ class ReturnFlow_WC_Settings {
 					?>
 				</li>
 			</ul>
-			<p class="description"><?php esc_html_e( 'Other events are received but not turned into an order note, because they do not contain an order number.', 'returnflow-for-woocommerce' ); ?></p>
+			<p class="description"><?php esc_html_e( 'Other events are received but not turned into an order note, because they do not contain an order number. The events sales_order.shipped and sales_order.cancelled update second-chance orders.', 'returnflow-for-woocommerce' ); ?></p>
 		</div>
 		<?php
 	}

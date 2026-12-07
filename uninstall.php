@@ -3,7 +3,9 @@
  * Removes the data of ReturnFlow for WooCommerce on uninstall.
  *
  * Only data with the prefix returnflow_ is removed (options, transients, dismissed-notice
- * user meta). The plugin has no custom tables and no scheduled events. Data of the older
+ * user meta) and the scheduled actions of the plugin. The plugin has no custom tables.
+ * Second-chance products, their variations and order meta and notes are deliberately left
+ * alone: they are the merchant's products and orders. Data of the older
  * plugin is deliberately left alone: that plugin may still be in use.
  *
  * @package ReturnFlow_For_WooCommerce
@@ -16,7 +18,14 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 $returnflow_cleanup = function () {
 	global $wpdb;
 
-	$names = array( 'api_key', 'webhook_secret', 'webhook_id', 'api_url', 'portal_url', 'portal_slug', 'enable_portal', 'last_webhook' );
+	// Scheduled actions of the plugin (Action Scheduler, ships with WooCommerce).
+	if ( function_exists( 'as_unschedule_all_actions' ) ) {
+		foreach ( array( 'returnflow_second_chance_sync', 'returnflow_second_chance_sync_continue', 'returnflow_second_chance_send_order', 'returnflow_second_chance_cancel_order', 'returnflow_second_chance_poll' ) as $returnflow_hook ) {
+			as_unschedule_all_actions( $returnflow_hook );
+		}
+	}
+
+	$names = array( 'api_key', 'webhook_secret', 'webhook_id', 'api_url', 'portal_url', 'portal_slug', 'enable_portal', 'last_webhook', 'sc_enabled', 'sc_publish', 'sc_last_sync', 'sc_run', 'sc_pending' );
 	foreach ( $names as $name ) {
 		delete_option( 'returnflow_' . $name );
 	}

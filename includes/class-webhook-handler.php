@@ -98,6 +98,10 @@ class ReturnFlow_WC_Webhook_Handler {
 			case 'return_request.status_changed':
 				$this->handle_return_request( $event, $data );
 				break;
+			case 'sales_order.shipped':
+			case 'sales_order.cancelled':
+				ReturnFlow_WC_Second_Chance_Orders::handle_webhook( $event, $data );
+				break;
 		}
 
 		// Voor eigen aanpassingen: alle events, ook de events die de plugin zelf niet verwerkt.

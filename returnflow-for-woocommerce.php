@@ -2,8 +2,8 @@
 /**
  * Plugin Name: ReturnFlow for WooCommerce
  * Plugin URI: https://returnflow.nl/integraties/woocommerce
- * Description: Connect your WooCommerce store to ReturnFlow: send orders, show a return button in the customer account and get order notes for return requests.
- * Version: 1.3.1
+ * Description: Connect your WooCommerce store to ReturnFlow: send orders, show a return button, get return notes and sell graded second-chance products that ReturnFlow ships.
+ * Version: 1.4.0
  * Author: ReturnFlow
  * Author URI: https://returnflow.nl
  * Text Domain: returnflow-for-woocommerce
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'RETURNFLOW_VERSION', '1.3.1' );
+define( 'RETURNFLOW_VERSION', '1.4.0' );
 define( 'RETURNFLOW_PLUGIN_FILE', __FILE__ );
 define( 'RETURNFLOW_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'RETURNFLOW_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -102,6 +102,13 @@ final class ReturnFlow_WC_Plugin {
 	}
 
 	/**
+	 * Removes the scheduled actions of the plugin on deactivation. Products and orders stay.
+	 */
+	public static function deactivate() {
+		ReturnFlow_WC_Second_Chance::unschedule_all();
+	}
+
+	/**
 	 * Admin notice when WooCommerce is not active.
 	 */
 	public static function render_missing_woocommerce_notice() {
@@ -120,6 +127,10 @@ final class ReturnFlow_WC_Plugin {
 		new ReturnFlow_WC_Return_Portal();
 		new ReturnFlow_WC_Webhook_Handler();
 		new ReturnFlow_WC_Order_Sync();
+		ReturnFlow_WC_Second_Chance::init();
+		new ReturnFlow_WC_Second_Chance_Sync();
+		new ReturnFlow_WC_Second_Chance_Orders();
+		new ReturnFlow_WC_Second_Chance_Frontend();
 	}
 }
 
@@ -137,3 +148,4 @@ add_action(
 add_action( 'plugins_loaded', array( 'ReturnFlow_WC_Plugin', 'boot' ), 20 );
 
 register_activation_hook( __FILE__, array( 'ReturnFlow_WC_Plugin', 'activate' ) );
+register_deactivation_hook( __FILE__, array( 'ReturnFlow_WC_Plugin', 'deactivate' ) );
